@@ -1,96 +1,76 @@
+RETAIL SALES DATA CLEANING QUALITY LOG
+======================================
 
-RETAIL PROFITABILITY PROJECT
-DATA QUALITY LOG
-==================================================
+PROJECT OVERVIEW
+----------------
+Simulated retail profitability project.
 
-1. DATASET SUMMARY
-
+INPUT SUMMARY
+-------------
 Original records: 525
+Expected original records: 525
 
+DUPLICATE INSPECTION
+--------------------
 Exact duplicate rows removed: 25
+Records remaining after exact duplicate removal: 500
 
-Records after duplicate removal:
-500
+Repeated order IDs identified for inspection:
+0
 
-Valid records retained: 185
+DATA CLEANING
+-------------
+Valid records accepted: 483
+Records quarantined: 17
 
-Records quarantined: 315
+CLEANING RULES
+--------------
+1. Removed exact duplicate rows, keeping the first occurrence.
+2. Inspected repeated order IDs without automatically
+   deleting distinct transactions.
+3. Parsed dates using day-first interpretation.
+4. Quarantined records with invalid dates.
+5. Quarantined records with missing or invalid unit_price.
+6. Trimmed category labels.
+7. Calculated quantity multiplied by unit_price
+   for valid non-returned transactions.
+8. Preserved the original input file.
 
+RECONCILIATION
+--------------
+Original records: 525
+Exact duplicates removed: 25
+Valid records accepted: 483
+Records quarantined: 17
 
-2. DATA QUALITY ISSUES
+Reconciled total: 525
 
-Exact duplicate rows:
-Action: Removed exact duplicates, keeping first occurrence.
-Result: 25 duplicate rows removed.
+Reconciliation status: PASS
 
-Repeated order IDs:
-Action: Flagged for inspection.
-Result: Records retained for review.
+FORMULA
+-------
+Original = Exact duplicates + Accepted + Quarantined
 
-Invalid dates:
-Action: Quarantined invalid dates.
-Result: 311 affected records.
-
-Missing or invalid unit prices:
-Action: Quarantined affected records.
-Result: 8 affected records.
-
-Missing or invalid unit costs:
-Action: Quarantined affected records.
-Result: 0 affected records.
-
-Missing or invalid quantities:
-Action: Quarantined affected records.
-Result: 0 affected records.
-
-Missing or invalid order IDs:
-Action: Quarantined affected records.
-Result: 0 affected records.
-
-Missing or invalid returned values:
-Action: Quarantined affected records.
-Result: 0 affected records.
-
-
-3. PROFITABILITY CALCULATIONS
-
-Revenue = Quantity x Unit Price
-
-Total Cost = Quantity x Unit Cost
-
-Profit = Revenue - Total Cost
-
-Returned transactions were assigned zero revenue,
-total cost and profit based on the project assumption.
-
-
-4. CLEANING ACTIONS
-
-- Removed exact duplicate records.
-- Standardized category and region spacing.
-- Converted dates to datetime format.
-- Converted numeric columns to numeric data types.
-- Quarantined invalid records.
-- Flagged repeated order IDs.
-- Calculated revenue, total cost and profit.
-
-
-5. OUTPUT FILES
-
+OUTPUT FILES
+------------
 retail-sales-clean.csv
 quarantined-records.csv
+exact-duplicates-removed.csv
 duplicate-order-ids.csv
 quality-log.txt
 validation-template-completed.csv
 
+ASSUMPTIONS
+-----------
+- Exact duplicate rows are removed, keeping the first.
+- Different transactions sharing an order ID are retained.
+- Missing or invalid unit_price is treated as unusable.
+- Invalid dates are quarantined.
+- Returned transactions receive zero revenue.
+- Quantity values that cannot be converted to numbers
+  produce an unavailable revenue calculation.
+- Original raw data is not modified.
 
-6. CONCLUSION
-
-The transaction dataset was inspected and cleaned.
-
-Valid records were retained for profitability analysis.
-Invalid records were separated for further inspection.
-
-==================================================
-END OF QUALITY LOG
-==================================================
+FINAL RESULT
+------------
+Reconciliation: PASS

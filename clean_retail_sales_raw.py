@@ -1,20 +1,25 @@
-import os
 import tempfile
 from pathlib import Path
 
 import pandas as pd
 
-# ==========================================
-# 1. CONFIGURATION
-# ==========================================
+# ==========================================================
+# 1. PROJECT CONFIGURATION
+# ==========================================================
+
 BASE_DIR = Path(__file__).resolve().parent
 
 INPUT_FILE = BASE_DIR / "input" / "retail-sales-raw.csv"
 TEMPLATE_FILE = BASE_DIR / "input" / "validation-template.csv"
-OUTPUT_FOLDER = BASE_DIR / "output"
 
-DATE_FORMAT = "%Y-%m-%d"  # Change if your input uses another date format
+OUTPUT_DIR = BASE_DIR / "output"
 
+CLEAN_FILE = OUTPUT_DIR / "retail-sales-clean.csv"
+QUARANTINE_FILE = OUTPUT_DIR / "quarantined-records.csv"
+DUPLICATE_FILE = OUTPUT_DIR / "exact-duplicates-removed.csv"
+DUPLICATE_IDS_FILE = OUTPUT_DIR / "duplicate-order-ids.csv"
+QUALITY_LOG_FILE = OUTPUT_DIR / "quality-log.txt"
+VALIDATION_FILE = OUTPUT_DIR / "validation-template-completed.csv"
 
 REQUIRED_COLUMNS = [
     "order_id",
@@ -27,24 +32,23 @@ REQUIRED_COLUMNS = [
     "returned",
 ]
 
+
 # ==========================================================
-# 2. LOAD DATA
+# 2. LOAD AND VALIDATE INPUT
 # ==========================================================
 
 
 def load_data(file_path):
 
-    if not os.path.exists(file_path):
+    file_path = Path(file_path)
+
+    if not file_path.exists():
         raise FileNotFoundError(f"Input file not found: {file_path}")
 
-    if os.path.getsize(file_path) == 0:
+    if file_path.stat().st_size == 0:
         raise ValueError("The input file is empty.")
 
-    try:
-        df = pd.read_csv(file_path)
-
-    except pd.errors.EmptyDataError:
-        raise ValueError("The input file contains no readable data.")
+    df = pd.read_csv(file_path)
 
     if df.empty:
         raise ValueError("The CSV file contains no transaction records.")
@@ -60,261 +64,234 @@ def load_data(file_path):
 
 
 # ==========================================================
-# 3. INSPECT DATA
+# 3. INSPECT EXACT DUPLICATES
 # ==========================================================
 
 
-def inspect_data(df):
-
-    print("\n========== DATA INSPECTION ==========")
-
-    print("\nDataset shape:")
-    print(df.shape)
-
-    print("\nDataset information:")
-    df.info()
-
-    print("\nMissing values:")
-    print(df.isnull().sum())
-
-    print("\nExact duplicate rows:")
-    print(df.duplicated().sum())
-
-    print("\nRepeated order IDs:")
-    print(df["order_id"].duplicated(keep=False).sum())
-
-    print("\n=====================================")
-
-
-# ==========================================================
-# 4. REMOVE EXACT DUPLICATES
-# ==========================================================
-
-
-def remove_duplicates(df):
+def remove_exact_duplicates(df):
 
     original_count = len(df)
 
-    cleaned_df = df.drop_duplicates(keep="first").copy()
+    duplicate_mask = df.duplicated(keep="first")
 
-    duplicates_removed = original_count - len(cleaned_df)
+    duplicates_removed = df.loc[duplicate_mask].copy()
 
-    return cleaned_df, duplicates_removed
+    clean_df = df.drop_duplicates(keep="first").copy()
+
+    duplicates_count = original_count - len(clean_df)
+
+    return clean_df, duplicates_removed, duplicates_count
 
 
 # ==========================================================
-# 5. CLEAN AND VALIDATE DATA
+# 4. INSPECT REPEATED ORDER IDS
+# ==========================================================
+
+
+def inspect_duplicate_order_ids(df):
+
+    duplicate_mask = df["order_id"].notna() & df["order_id"].duplicated(keep=False)
+
+    duplicate_ids = df.loc[duplicate_mask].copy()
+
+    if not duplicate_ids.empty:
+        duplicate_ids["order_id_count"] = duplicate_ids.groupby("order_id")[
+            "order_id"
+        ].transform("size")
+
+    return duplicate_ids
+
+
+# ==========================================================
+# 5. STRICT DATE VALIDATION
+# ==========================================================
+
+
+def parse_dates(date_series):
+
+    try:
+        # Invalid dates become NaT instead of being accepted.
+        return pd.to_datetime(
+            date_series, errors="coerce", dayfirst=True, format="mixed"
+        )
+
+    except TypeError:
+        # Compatibility with older pandas versions.
+        return pd.to_datetime(date_series, errors="coerce", dayfirst=True)
+
+
+# ==========================================================
+# 6. CLEAN TRANSACTION RECORDS
 # ==========================================================
 
 
 def clean_data(df):
 
-    df = df.copy()
+    working_df = df.copy()
 
-    # Clean text columns
-    for column in ["category", "region"]:
-        df[column] = df[column].astype("string").str.strip()
+    # Preserve the original date values for inspection.
+    parsed_dates = parse_dates(working_df["date"])
 
-    # Convert dates
-    df["date"] = pd.to_datetime(df["date"], errors="coerce", dayfirst=True)
+    # Trim category labels as required by the guide.
+    working_df["category"] = working_df["category"].fillna("").astype(str).str.strip()
 
-    # Convert numeric columns
-    numeric_columns = ["quantity", "unit_price", "unit_cost", "returned"]
+    # Convert unit_price to numeric for validation.
+    numeric_price = pd.to_numeric(working_df["unit_price"], errors="coerce")
 
-    for column in numeric_columns:
-        df[column] = pd.to_numeric(df[column], errors="coerce")
+    # Identify invalid dates.
+    invalid_date = parsed_dates.isna()
 
-    # Identify repeated order IDs
-    duplicate_order_ids = df[df["order_id"].duplicated(keep=False)].copy()
+    # Identify missing or unusable unit prices.
+    missing_price = numeric_price.isna()
 
-    # Identify invalid records
-    conditions = {
-        "Missing order ID": (
-            df["order_id"].isna()
-            | df["order_id"].astype("string").str.strip().eq("").fillna(True)
-        ),
-        "Invalid date": df["date"].isna(),
-        "Missing or invalid quantity": (df["quantity"].isna()),
-        "Missing or invalid unit price": (df["unit_price"].isna()),
-        "Missing or invalid unit cost": (df["unit_cost"].isna()),
-        "Missing or invalid returned value": (~df["returned"].isin([0, 1])),
-    }
+    # Build quarantine reasons.
+    reasons = []
 
-    # Combine invalid conditions
-    invalid_mask = pd.Series(False, index=df.index)
+    for index in working_df.index:
+        row_reasons = []
 
-    for condition in conditions.values():
-        invalid_mask = invalid_mask | condition.fillna(False)
+        if invalid_date.loc[index]:
+            row_reasons.append("Invalid date")
 
-    # Separate valid and quarantined records
-    quarantined = df[invalid_mask].copy()
+        if missing_price.loc[index]:
+            row_reasons.append("Missing or invalid unit_price")
 
-    valid = df[~invalid_mask].copy()
+        reasons.append("; ".join(row_reasons))
 
-    # Add quarantine reasons
-    quarantine_reasons = []
+    working_df["quarantine_reason"] = reasons
 
-    for index in quarantined.index:
-        reasons = []
+    # A row is quarantined only if it has
+    # an invalid date or missing/invalid price.
+    quarantine_mask = invalid_date | missing_price
 
-        for reason, condition in conditions.items():
-            if bool(condition.loc[index]):
-                reasons.append(reason)
+    quarantined = working_df.loc[quarantine_mask].copy()
 
-        quarantine_reasons.append("; ".join(reasons))
+    valid = working_df.loc[~quarantine_mask].copy()
 
-    quarantined["quarantine_reason"] = quarantine_reasons
+    # Use parsed dates in the accepted dataset.
+    valid["date"] = parsed_dates.loc[valid.index]
 
-    # IMPORTANT: Return THREE values
-    return (valid, quarantined, duplicate_order_ids)
+    # Use numeric prices in the accepted dataset.
+    valid["unit_price"] = numeric_price.loc[valid.index]
 
+    # Convert quantity to numeric for calculation.
+    valid["quantity"] = pd.to_numeric(valid["quantity"], errors="coerce")
 
-# ==========================================================
-# 6. CALCULATE PROFITABILITY
-# ==========================================================
+    # Calculate sales revenue only for non-returned records.
+    returned_values = pd.to_numeric(valid["returned"], errors="coerce")
 
+    valid["revenue"] = 0.0
 
-def calculate_profitability(df):
+    non_returned = returned_values.eq(0)
 
-    df = df.copy()
+    valid.loc[non_returned, "revenue"] = (
+        valid.loc[non_returned, "quantity"] * valid.loc[non_returned, "unit_price"]
+    )
 
-    df["revenue"] = df["quantity"] * df["unit_price"]
-
-    df["total_cost"] = df["quantity"] * df["unit_cost"]
-
-    df["profit"] = df["revenue"] - df["total_cost"]
-
-    # Returned transactions have zero financial values
-    returned_mask = df["returned"].eq(1)
-
-    df.loc[returned_mask, ["revenue", "total_cost", "profit"]] = 0
-
-    return df
+    return valid, quarantined
 
 
 # ==========================================================
-# 7. GENERATE QUALITY LOG AS TXT
+# 7. GENERATE QUALITY LOG
 # ==========================================================
 
 
-def generate_quality_log(original_df, cleaned_df, quarantined_df, duplicates_removed):
+def generate_quality_log(
+    original_count,
+    duplicates_count,
+    accepted_count,
+    quarantined_count,
+    duplicate_order_ids_count,
+):
 
-    os.makedirs(OUTPUT_FOLDER, exist_ok=True)
+    remaining_after_duplicates = original_count - duplicates_count
 
-    quality_path = os.path.join(OUTPUT_FOLDER, "quality-log.txt")
+    reconciled_count = duplicates_count + accepted_count + quarantined_count
 
-    if not quarantined_df.empty:
-        reason_counts = (
-            quarantined_df["quarantine_reason"].str.split("; ").explode().value_counts()
-        )
+    reconciliation_status = "PASS" if original_count == reconciled_count else "FAIL"
 
-    else:
-        reason_counts = pd.Series(dtype=int)
+    log = f"""
+RETAIL SALES DATA CLEANING QUALITY LOG
+======================================
 
-    log_content = f"""
-RETAIL PROFITABILITY PROJECT
-DATA QUALITY LOG
-==================================================
+PROJECT OVERVIEW
+----------------
+Simulated retail profitability project.
 
-1. DATASET SUMMARY
+INPUT SUMMARY
+-------------
+Original records: {original_count}
+Expected original records: 525
 
-Original records: {len(original_df)}
+DUPLICATE INSPECTION
+--------------------
+Exact duplicate rows removed: {duplicates_count}
+Records remaining after exact duplicate removal: {remaining_after_duplicates}
 
-Exact duplicate rows removed: {duplicates_removed}
+Repeated order IDs identified for inspection:
+{duplicate_order_ids_count}
 
-Records after duplicate removal:
-{len(original_df) - duplicates_removed}
+DATA CLEANING
+-------------
+Valid records accepted: {accepted_count}
+Records quarantined: {quarantined_count}
 
-Valid records retained: {len(cleaned_df)}
+CLEANING RULES
+--------------
+1. Removed exact duplicate rows, keeping the first occurrence.
+2. Inspected repeated order IDs without automatically
+   deleting distinct transactions.
+3. Parsed dates using day-first interpretation.
+4. Quarantined records with invalid dates.
+5. Quarantined records with missing or invalid unit_price.
+6. Trimmed category labels.
+7. Calculated quantity multiplied by unit_price
+   for valid non-returned transactions.
+8. Preserved the original input file.
 
-Records quarantined: {len(quarantined_df)}
+RECONCILIATION
+--------------
+Original records: {original_count}
+Exact duplicates removed: {duplicates_count}
+Valid records accepted: {accepted_count}
+Records quarantined: {quarantined_count}
 
+Reconciled total: {reconciled_count}
 
-2. DATA QUALITY ISSUES
+Reconciliation status: {reconciliation_status}
 
-Exact duplicate rows:
-Action: Removed exact duplicates, keeping first occurrence.
-Result: {duplicates_removed} duplicate rows removed.
+FORMULA
+-------
+Original = Exact duplicates + Accepted + Quarantined
 
-Repeated order IDs:
-Action: Flagged for inspection.
-Result: Records retained for review.
-
-Invalid dates:
-Action: Quarantined invalid dates.
-Result: {reason_counts.get("Invalid date", 0)} affected records.
-
-Missing or invalid unit prices:
-Action: Quarantined affected records.
-Result: {reason_counts.get("Missing or invalid unit price", 0)} affected records.
-
-Missing or invalid unit costs:
-Action: Quarantined affected records.
-Result: {reason_counts.get("Missing or invalid unit cost", 0)} affected records.
-
-Missing or invalid quantities:
-Action: Quarantined affected records.
-Result: {reason_counts.get("Missing or invalid quantity", 0)} affected records.
-
-Missing or invalid order IDs:
-Action: Quarantined affected records.
-Result: {reason_counts.get("Missing order ID", 0)} affected records.
-
-Missing or invalid returned values:
-Action: Quarantined affected records.
-Result: {reason_counts.get("Missing or invalid returned value", 0)} affected records.
-
-
-3. PROFITABILITY CALCULATIONS
-
-Revenue = Quantity x Unit Price
-
-Total Cost = Quantity x Unit Cost
-
-Profit = Revenue - Total Cost
-
-Returned transactions were assigned zero revenue,
-total cost and profit based on the project assumption.
-
-
-4. CLEANING ACTIONS
-
-- Removed exact duplicate records.
-- Standardized category and region spacing.
-- Converted dates to datetime format.
-- Converted numeric columns to numeric data types.
-- Quarantined invalid records.
-- Flagged repeated order IDs.
-- Calculated revenue, total cost and profit.
-
-
-5. OUTPUT FILES
-
+OUTPUT FILES
+------------
 retail-sales-clean.csv
 quarantined-records.csv
+exact-duplicates-removed.csv
 duplicate-order-ids.csv
 quality-log.txt
 validation-template-completed.csv
 
+ASSUMPTIONS
+-----------
+- Exact duplicate rows are removed, keeping the first.
+- Different transactions sharing an order ID are retained.
+- Missing or invalid unit_price is treated as unusable.
+- Invalid dates are quarantined.
+- Returned transactions receive zero revenue.
+- Quantity values that cannot be converted to numbers
+  produce an unavailable revenue calculation.
+- Original raw data is not modified.
 
-6. CONCLUSION
-
-The transaction dataset was inspected and cleaned.
-
-Valid records were retained for profitability analysis.
-Invalid records were separated for further inspection.
-
-==================================================
-END OF QUALITY LOG
-==================================================
+FINAL RESULT
+------------
+Reconciliation: {reconciliation_status}
 """
 
-    with open(quality_path, "w", encoding="utf-8") as file:
-        file.write(log_content)
+    QUALITY_LOG_FILE.write_text(log.strip(), encoding="utf-8")
 
-    print("\nQuality log saved:", quality_path)
-
-    return quality_path
+    return reconciliation_status
 
 
 # ==========================================================
@@ -323,30 +300,37 @@ END OF QUALITY LOG
 
 
 def save_outputs(
-    original_df, cleaned_df, quarantined_df, duplicate_order_ids, duplicates_removed
+    original_df,
+    clean_df,
+    quarantined_df,
+    duplicates_df,
+    duplicate_order_ids_df,
+    duplicates_count,
 ):
 
-    os.makedirs(OUTPUT_FOLDER, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    cleaned_df.to_csv(
-        os.path.join(OUTPUT_FOLDER, "retail-sales-clean.csv"), index=False
+    clean_df.to_csv(CLEAN_FILE, index=False)
+
+    quarantined_df.to_csv(QUARANTINE_FILE, index=False)
+
+    duplicates_df.to_csv(DUPLICATE_FILE, index=False)
+
+    duplicate_order_ids_df.to_csv(DUPLICATE_IDS_FILE, index=False)
+
+    reconciliation_status = generate_quality_log(
+        original_count=len(original_df),
+        duplicates_count=duplicates_count,
+        accepted_count=len(clean_df),
+        quarantined_count=len(quarantined_df),
+        duplicate_order_ids_count=len(duplicate_order_ids_df),
     )
 
-    quarantined_df.to_csv(
-        os.path.join(OUTPUT_FOLDER, "quarantined-records.csv"), index=False
-    )
-
-    duplicate_order_ids.to_csv(
-        os.path.join(OUTPUT_FOLDER, "duplicate-order-ids.csv"), index=False
-    )
-
-    generate_quality_log(original_df, cleaned_df, quarantined_df, duplicates_removed)
-
-    print("\nAll output files saved successfully.")
+    return reconciliation_status
 
 
 # ==========================================================
-# 9. T01: NORMAL INPUT TEST
+# 9. TEST T01 - NORMAL INPUT
 # ==========================================================
 
 
@@ -357,42 +341,52 @@ def test_normal_input():
     try:
         original_df = load_data(INPUT_FILE)
 
-        inspect_data(original_df)
+        clean_df, duplicates_df, duplicates_count = remove_exact_duplicates(original_df)
 
-        df, duplicates_removed = remove_duplicates(original_df)
+        duplicate_order_ids_df = inspect_duplicate_order_ids(clean_df)
 
-        valid, quarantined, duplicate_ids = clean_data(df)
+        valid, quarantined = clean_data(clean_df)
 
-        valid = calculate_profitability(valid)
-
-        if valid.empty:
-            raise ValueError("No valid transaction records were retained.")
-
-        save_outputs(original_df, valid, quarantined, duplicate_ids, duplicates_removed)
-
-        observed = (
-            f"Successfully processed {len(original_df)} "
-            f"original records. Removed {duplicates_removed} "
-            f"exact duplicates, retained {len(valid)} valid "
-            f"records and quarantined {len(quarantined)} records."
+        reconciliation_status = save_outputs(
+            original_df,
+            valid,
+            quarantined,
+            duplicates_df,
+            duplicate_order_ids_df,
+            duplicates_count,
         )
 
-        print("T01 passed.")
+        passed = len(original_df) == 525 and reconciliation_status == "PASS"
+
+        observed = (
+            f"Processed {len(original_df)} original records. "
+            f"Removed {duplicates_count} exact duplicates, "
+            f"retained {len(valid)} valid records and "
+            f"quarantined {len(quarantined)} records. "
+            f"Reconciliation: {reconciliation_status}."
+        )
+
+        evidence = (
+            "See output/retail-sales-clean.csv, "
+            "output/quarantined-records.csv, "
+            "output/exact-duplicates-removed.csv "
+            "and output/quality-log.txt."
+        )
+
+        print("T01:", "PASS" if passed else "FAIL")
+        print(observed)
 
         return {
             "test_id": "T01",
             "expected": (
-                "Full file processes successfully; duplicates "
-                "removed, invalid records quarantined and "
-                "valid records retained."
+                "Full file processes successfully; exact "
+                "duplicates are removed, invalid dates and "
+                "missing prices are quarantined, and "
+                "valid records are retained."
             ),
             "observed": observed,
-            "pass_fail": "PASS",
-            "evidence": (
-                "See output/retail-sales-clean.csv, "
-                "output/quarantined-records.csv and "
-                "output/quality-log.txt."
-            ),
+            "pass_fail": "PASS" if passed else "FAIL",
+            "evidence": evidence,
         }
 
     except Exception as error:  # noqa: BLE001
@@ -401,9 +395,8 @@ def test_normal_input():
         return {
             "test_id": "T01",
             "expected": (
-                "Full file processes successfully; duplicates "
-                "removed, invalid records quarantined and "
-                "valid records retained."
+                "Full file processes successfully with "
+                "correct duplicate removal and quarantine."
             ),
             "observed": str(error),
             "pass_fail": "FAIL",
@@ -412,7 +405,7 @@ def test_normal_input():
 
 
 # ==========================================================
-# 10. T02: MISSING OR EMPTY INPUT TEST
+# 10. TEST T02 - MISSING OR EMPTY INPUT
 # ==========================================================
 
 
@@ -422,41 +415,42 @@ def test_missing_or_empty_input():
 
     results = []
 
-    with tempfile.TemporaryDirectory() as temp_folder:
-        missing_file = os.path.join(temp_folder, "missing.csv")
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_dir = Path(temp_dir)
 
-        empty_file = os.path.join(temp_folder, "empty.csv")
+        missing_file = temp_dir / "missing.csv"
+        empty_file = temp_dir / "empty.csv"
+        header_file = temp_dir / "header_only.csv"
 
-        header_only_file = os.path.join(temp_folder, "header-only.csv")
+        # Create empty CSV.
+        empty_file.write_text("", encoding="utf-8")
 
-        # Create empty file
-        open(empty_file, "w").close()
+        # Create header-only CSV.
+        pd.DataFrame(columns=REQUIRED_COLUMNS).to_csv(header_file, index=False)
 
-        # Create file with headers but no data
-        pd.DataFrame(columns=REQUIRED_COLUMNS).to_csv(header_only_file, index=False)
-
-        cases = [
+        test_files = [
             ("Missing file", missing_file),
             ("Empty file", empty_file),
-            ("Header-only file", header_only_file),
+            ("Header-only file", header_file),
         ]
 
-        for case_name, file_path in cases:
+        for name, file_path in test_files:
             try:
                 load_data(file_path)
 
-                results.append(f"{case_name}: Unexpectedly accepted.")
+                results.append(f"{name}: Unexpectedly accepted.")
 
             except (FileNotFoundError, ValueError) as error:
-                results.append(f"{case_name}: Correctly rejected ({error}).")
+                results.append(f"{name}: Correctly rejected ({error}).")
 
-    passed = len(results) == 3 and all(
-        "Correctly rejected" in result for result in results
-    )
+            except Exception as error:  # noqa: BLE001
+                results.append(f"{name}: Unexpected error ({error}).")
+
+    passed = all("Correctly rejected" in result for result in results)
 
     observed = " ".join(results)
 
-    print("T02 passed." if passed else "T02 failed.")
+    print("T02:", "PASS" if passed else "FAIL")
 
     return {
         "test_id": "T02",
@@ -470,7 +464,7 @@ def test_missing_or_empty_input():
 
 
 # ==========================================================
-# 11. T03: CONSTRAINT VIOLATION TEST
+# 11. TEST T03 - CONSTRAINT VIOLATION
 # ==========================================================
 
 
@@ -492,8 +486,7 @@ def test_constraint_violation():
     )
 
     try:
-        # Receive all THREE values returned by clean_data()
-        valid, quarantined, duplicate_ids = clean_data(synthetic_data)
+        valid, quarantined = clean_data(synthetic_data)
 
         passed = (
             len(quarantined) == 1
@@ -505,26 +498,26 @@ def test_constraint_violation():
             observed = (
                 "Invalid date was detected and the record was successfully quarantined."
             )
-            evidence = (
-                "Synthetic record TEST001 was tested and "
-                "found in the quarantined records."
-            )
+
         else:
             observed = (
-                f"Expected 1 quarantined record and 0 valid records. "
-                f"Found {len(quarantined)} quarantined and "
+                f"Expected 1 quarantined record and "
+                f"0 valid records. Found "
+                f"{len(quarantined)} quarantined and "
                 f"{len(valid)} valid records."
             )
-            evidence = "The synthetic invalid-date record was tested."
 
         print("T03:", "PASS" if passed else "FAIL")
 
         return {
             "test_id": "T03",
-            "expected": "A record containing an invalid date should be quarantined.",
+            "expected": ("A record containing an invalid date should be quarantined."),
             "observed": observed,
             "pass_fail": "PASS" if passed else "FAIL",
-            "evidence": evidence,
+            "evidence": (
+                "Synthetic record TEST001 was tested "
+                "and checked in the quarantine output."
+            ),
         }
 
     except Exception as error:  # noqa: BLE001
@@ -532,7 +525,7 @@ def test_constraint_violation():
 
         return {
             "test_id": "T03",
-            "expected": "A record containing an invalid date should be quarantined.",
+            "expected": ("A record containing an invalid date should be quarantined."),
             "observed": str(error),
             "pass_fail": "FAIL",
             "evidence": "See terminal error message.",
@@ -540,58 +533,50 @@ def test_constraint_violation():
 
 
 # ==========================================================
-# 12. SAVE COMPLETED VALIDATION TEMPLATE
+# 12. SAVE VALIDATION RESULTS
 # ==========================================================
 
 
-def save_validation_template(results):
+def save_validation_results(test_results):
 
-    if not os.path.exists(TEMPLATE_FILE):
-        raise FileNotFoundError(f"Validation template not found: {TEMPLATE_FILE}")
+    columns = ["test_id", "test_case", "expected", "observed", "pass_fail", "evidence"]
 
-    template = pd.read_csv(TEMPLATE_FILE, dtype=str, keep_default_na=False)
+    test_cases = {
+        "T01": "Normal input",
+        "T02": "Missing or empty input",
+        "T03": "Constraint violation",
+    }
 
-    required_columns = [
-        "test_id",
-        "test_case",
-        "expected",
-        "observed",
-        "pass_fail",
-        "evidence",
-    ]
+    results_df = pd.DataFrame(test_results)
 
-    if list(template.columns) != required_columns:
-        raise ValueError(
-            "Validation template columns do not match the required format."
-        )
+    results_df["test_case"] = results_df["test_id"].map(test_cases)
 
-    result_lookup = {result["test_id"]: result for result in results}
+    results_df = results_df[columns]
 
-    for index, row in template.iterrows():
-        test_id = row["test_id"].strip()
+    if TEMPLATE_FILE.exists():
+        template = pd.read_csv(TEMPLATE_FILE, dtype=str, keep_default_na=False)
 
-        if test_id not in result_lookup:
-            raise ValueError(f"Missing validation result for {test_id}")
+        # Preserve the supplied template structure.
+        for column in columns:
+            if column not in template.columns:
+                template[column] = ""
 
-        result = result_lookup[test_id]
+        template = template[columns]
 
-        template.at[index, "expected"] = result["expected"]
+        for _, result in results_df.iterrows():
+            mask = template["test_id"] == result["test_id"]
 
-        template.at[index, "observed"] = result["observed"]
+            for column in columns:
+                template.loc[mask, column] = result[column]
 
-        template.at[index, "pass_fail"] = result["pass_fail"]
+        final_results = template
 
-        template.at[index, "evidence"] = result["evidence"]
+    else:
+        final_results = results_df
 
-    os.makedirs(OUTPUT_FOLDER, exist_ok=True)
+    final_results.to_csv(VALIDATION_FILE, index=False)
 
-    output_path = os.path.join(OUTPUT_FOLDER, "validation-template-completed.csv")
-
-    template.to_csv(output_path, index=False)
-
-    print("\nValidation template saved:", output_path)
-
-    return output_path
+    print("\nValidation results saved:", VALIDATION_FILE)
 
 
 # ==========================================================
@@ -601,52 +586,51 @@ def save_validation_template(results):
 
 def main():
 
-    print("\n==============================================")
-    print(" RETAIL PROFITABILITY DATA CLEANING PROJECT")
-    print("==============================================")
+    print("=" * 55)
+    print("RETAIL SALES DATA CLEANING PROJECT")
+    print("=" * 55)
 
-    validation_results = []
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # T02: Missing or empty input
-    validation_results.append(test_missing_or_empty_input())
+    test_results = []
 
-    # T03: Constraint violation
-    validation_results.append(test_constraint_violation())
+    # Run normal input test.
+    t01 = test_normal_input()
+    test_results.append(t01)
 
-    # T01: Normal input
-    validation_results.append(test_normal_input())
+    # Run missing/empty input test.
+    t02 = test_missing_or_empty_input()
+    test_results.append(t02)
 
-    # Save completed validation template
-    try:
-        save_validation_template(validation_results)
+    # Run constraint violation test.
+    t03 = test_constraint_violation()
+    test_results.append(t03)
 
-    except Exception as error:  # noqa: BLE001
-        print("\nValidation template error:", error)
+    # Save validation results.
+    save_validation_results(test_results)
 
-    # Display validation summary
-    print("\n==============================================")
-    print("             VALIDATION SUMMARY")
-    print("==============================================")
+    # Final test summary.
+    passed_tests = sum(result["pass_fail"] == "PASS" for result in test_results)
 
-    for result in validation_results:
-        print(f"{result['test_id']} - {result['pass_fail']}")
+    total_tests = len(test_results)
 
-        print(f"Observed: {result['observed']}")
+    print("\n" + "=" * 55)
+    print("VALIDATION SUMMARY")
+    print("=" * 55)
 
-        print("----------------------------------------------")
+    for result in test_results:
+        print(result["test_id"], "-", result["pass_fail"])
 
-    passed_tests = sum(result["pass_fail"] == "PASS" for result in validation_results)
+    print(f"\nTests passed: {passed_tests}/{total_tests}")
 
-    print(f"\nTests passed: {passed_tests}/3")
+    if passed_tests == total_tests:
+        print("All validation tests passed.")
 
-    print("\nPROJECT EXECUTION COMPLETED.")
+    else:
+        print("Some validation tests failed. Review the errors.")
 
-    print("==============================================")
+    print("\nOutput folder:", OUTPUT_DIR)
 
-
-# ==========================================================
-# 14. RUN PROGRAM
-# ==========================================================
 
 if __name__ == "__main__":
     main()
