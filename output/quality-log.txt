@@ -1,0 +1,96 @@
+
+RETAIL PROFITABILITY PROJECT
+DATA QUALITY LOG
+==================================================
+
+1. DATASET SUMMARY
+
+Original records: 525
+
+Exact duplicate rows removed: 25
+
+Records after duplicate removal:
+500
+
+Valid records retained: 185
+
+Records quarantined: 315
+
+
+2. DATA QUALITY ISSUES
+
+Exact duplicate rows:
+Action: Removed exact duplicates, keeping first occurrence.
+Result: 25 duplicate rows removed.
+
+Repeated order IDs:
+Action: Flagged for inspection.
+Result: Records retained for review.
+
+Invalid dates:
+Action: Quarantined invalid dates.
+Result: 311 affected records.
+
+Missing or invalid unit prices:
+Action: Quarantined affected records.
+Result: 8 affected records.
+
+Missing or invalid unit costs:
+Action: Quarantined affected records.
+Result: 0 affected records.
+
+Missing or invalid quantities:
+Action: Quarantined affected records.
+Result: 0 affected records.
+
+Missing or invalid order IDs:
+Action: Quarantined affected records.
+Result: 0 affected records.
+
+Missing or invalid returned values:
+Action: Quarantined affected records.
+Result: 0 affected records.
+
+
+3. PROFITABILITY CALCULATIONS
+
+Revenue = Quantity x Unit Price
+
+Total Cost = Quantity x Unit Cost
+
+Profit = Revenue - Total Cost
+
+Returned transactions were assigned zero revenue,
+total cost and profit based on the project assumption.
+
+
+4. CLEANING ACTIONS
+
+- Removed exact duplicate records.
+- Standardized category and region spacing.
+- Converted dates to datetime format.
+- Converted numeric columns to numeric data types.
+- Quarantined invalid records.
+- Flagged repeated order IDs.
+- Calculated revenue, total cost and profit.
+
+
+5. OUTPUT FILES
+
+retail-sales-clean.csv
+quarantined-records.csv
+duplicate-order-ids.csv
+quality-log.txt
+validation-template-completed.csv
+
+
+6. CONCLUSION
+
+The transaction dataset was inspected and cleaned.
+
+Valid records were retained for profitability analysis.
+Invalid records were separated for further inspection.
+
+==================================================
+END OF QUALITY LOG
+==================================================
