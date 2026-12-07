@@ -50,9 +50,8 @@ python -m pip install pandas
 ## 4. How to run
 
 1.  Save the project script as `clean_retail_sales_raw.py`.
-2.  Put `retail-sales-raw.csv` in the same folder as `main.py`.
-3.  Put `validation-template.csv` in the same folder if the script is
-    configured to complete the supplied validation template.
+2.  Put `retail-sales-raw.csv` in the input folder`.
+3.  Put `validation-template.csv` in the input folder.
 4.  Open a terminal in the project folder.
 5.  Run:
 
@@ -110,6 +109,8 @@ The script generates the following files in `output/`:
 
   `duplicate-order-ids.csv`             Repeated order IDs identified for
                                         review
+  `exact-duplicate-order-ids.csv`       exact repeated order IDs identified 
+                                        and removed
 
   `quality-log.txt`                     Text summary of the cleaning
                                         process and record counts
@@ -172,9 +173,9 @@ result.
 To reproduce the results:
 
 1.  Use the same `retail-sales-raw.csv` input.
-2.  Use the same version of `main.py`.
+2.  Use the same version of `clean_retail_sales_raw.py`.
 3.  Install the required pandas dependency.
-4.  Run `python main.py` from the project folder.
+4.  Run `python clean_retail_sales_raw.py` from the project folder.
 5.  Review the generated files in `output/`, especially
     `quality-log.txt`, `quarantined-records.csv` and
     `validation-template-completed.csv`.
@@ -202,14 +203,16 @@ repeated and audited.
 
 ``` text
 retail-data-cleaning/
-├── main.py
-├── retail-sales-raw.csv
-├── validation-template.csv
+├── clean_retail_sales_raw.py
+└── input/
+    ├── retail-sales-raw.csv
+    ├── validation-template.csv
 └── output/
     ├── retail-sales-clean.csv
     ├── quarantined-records.csv
     ├── duplicate-order-ids.csv
     ├── quality-log.txt
+    ├── exact-duplicates-removed.csv
     └── validation-template-completed.csv
 ```
 

@@ -187,7 +187,7 @@ def clean_data(df):
     valid.loc[non_returned, "revenue"] = (
         valid.loc[non_returned, "quantity"] * valid.loc[non_returned, "unit_price"]
     )
-
+    valid.drop(columns=["quarantine_reason"], inplace=True)
     return valid, quarantined
 
 
